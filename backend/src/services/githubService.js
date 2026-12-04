@@ -5,6 +5,21 @@
 const GITHUB_API =
     "https://api.github.com";
 
+const DEFAULT_CACHE_TTL_MS =
+    5 * 60 * 1000;
+
+const MAX_CACHE_ENTRIES =
+    500;
+
+const FALLBACK_RATE_LIMIT_COOLDOWN_MS =
+    60 * 1000;
+
+const responseCache =
+    new Map();
+
+const rateLimitStates =
+    new Map();
+
 
 // =========================================================
 // GITHUB HEADERS
@@ -137,12 +152,454 @@ function isValidRepositoryPath(
 
 
 // =========================================================
+// IN-MEMORY RESPONSE CACHE & RATE-LIMIT MONITORING
+// =========================================================
+
+function getCachedResponse(url) {
+
+    const entry =
+        responseCache.get(url);
+
+    if (!entry) {
+        return undefined;
+    }
+
+    if (Date.now() >= entry.expiresAt) {
+        responseCache.delete(url);
+        return undefined;
+    }
+
+    return entry.data;
+}
+
+
+function setCachedResponse(
+    url,
+    data,
+    ttlMs = DEFAULT_CACHE_TTL_MS
+) {
+
+    if (
+        !Number.isFinite(ttlMs) ||
+        ttlMs <= 0
+    ) {
+        return;
+    }
+
+    if (
+        responseCache.size >= MAX_CACHE_ENTRIES &&
+        !responseCache.has(url)
+    ) {
+        const oldestKey =
+            responseCache.keys().next().value;
+
+        if (oldestKey !== undefined) {
+            responseCache.delete(oldestKey);
+        }
+    }
+
+    responseCache.set(url, {
+        data,
+        expiresAt: Date.now() + ttlMs
+    });
+}
+
+
+function clearGitHubCache() {
+    responseCache.clear();
+}
+
+
+function readHeader(headers, name) {
+
+    if (!headers || !name) {
+        return null;
+    }
+
+    if (typeof headers.get === "function") {
+        return headers.get(name);
+    }
+
+    const lower = name.toLowerCase();
+
+    for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() === lower) {
+            return value;
+        }
+    }
+
+    return null;
+}
+
+
+function getRateLimitResourceFromUrl(url) {
+
+    if (!url || typeof url !== "string") {
+        return "core";
+    }
+
+    try {
+        const parsed = new URL(url);
+        if (parsed.pathname.startsWith("/search/")) {
+            return "search";
+        }
+    } catch {
+        if (url.includes("/search/")) {
+            return "search";
+        }
+    }
+
+    return "core";
+}
+
+
+function getResourceName(
+    headers,
+    fallbackResource = "core"
+) {
+
+    const headerResource =
+        readHeader(headers, "x-ratelimit-resource");
+
+    if (
+        headerResource &&
+        String(headerResource).trim()
+    ) {
+        return String(headerResource)
+            .trim()
+            .toLowerCase();
+    }
+
+    return String(fallbackResource || "core")
+        .trim()
+        .toLowerCase() || "core";
+}
+
+
+function getOrCreateResourceState(
+    resource = "core"
+) {
+
+    const key =
+        String(resource || "core")
+            .trim()
+            .toLowerCase() || "core";
+
+    if (!rateLimitStates.has(key)) {
+        rateLimitStates.set(key, {
+            resource: key,
+            limit: null,
+            remaining: null,
+            reset: null,
+            resetAt: null,
+            isLimited: false,
+            updatedAt: null
+        });
+    }
+
+    return rateLimitStates.get(key);
+}
+
+
+function updateRateLimitFromHeaders(
+    headers,
+    fallbackResource = "core"
+) {
+
+    if (!headers) {
+        return;
+    }
+
+    const resource =
+        getResourceName(
+            headers,
+            fallbackResource
+        );
+
+    const state =
+        getOrCreateResourceState(resource);
+
+    const limitRaw =
+        readHeader(headers, "x-ratelimit-limit");
+    const remainingRaw =
+        readHeader(headers, "x-ratelimit-remaining");
+    const resetRaw =
+        readHeader(headers, "x-ratelimit-reset");
+
+    const limit =
+        limitRaw !== null && limitRaw !== ""
+            ? Number(limitRaw)
+            : null;
+    const remaining =
+        remainingRaw !== null && remainingRaw !== ""
+            ? Number(remainingRaw)
+            : null;
+    const reset =
+        resetRaw !== null && resetRaw !== ""
+            ? Number(resetRaw)
+            : null;
+
+    if (Number.isFinite(limit)) {
+        state.limit = limit;
+    }
+
+    if (Number.isFinite(remaining)) {
+        state.remaining = remaining;
+    }
+
+    if (Number.isFinite(reset)) {
+        state.reset = reset;
+        state.resetAt = reset * 1000;
+    }
+
+    if (
+        Number.isFinite(limit) ||
+        Number.isFinite(remaining) ||
+        Number.isFinite(reset)
+    ) {
+        state.updatedAt =
+            new Date().toISOString();
+    }
+
+    if (Number.isFinite(remaining)) {
+        if (remaining > 0) {
+            state.isLimited = false;
+        } else if (remaining === 0) {
+            state.isLimited = true;
+            const resetIso = state.resetAt
+                ? new Date(state.resetAt).toISOString()
+                : "unknown";
+            console.warn(
+                `⚠️ GitHub API rate limit reached for '${resource}' (remaining: 0). Expected reset: ${resetIso}`
+            );
+        }
+    }
+}
+
+
+function isRateLimitResponse(
+    status,
+    headers,
+    message
+) {
+
+    if (status === 429) {
+        return true;
+    }
+
+    if (status !== 403) {
+        return false;
+    }
+
+    const remainingRaw =
+        readHeader(headers, "x-ratelimit-remaining");
+
+    if (
+        remainingRaw !== null &&
+        remainingRaw !== "" &&
+        Number(remainingRaw) === 0
+    ) {
+        return true;
+    }
+
+    const retryAfter =
+        readHeader(headers, "retry-after");
+
+    if (retryAfter !== null && retryAfter !== "") {
+        return true;
+    }
+
+    const lowerMsg =
+        String(message || "").toLowerCase();
+
+    return lowerMsg.includes("rate limit");
+}
+
+
+function markRateLimited(
+    headers,
+    fallbackResource = "core"
+) {
+
+    const resource =
+        getResourceName(
+            headers,
+            fallbackResource
+        );
+
+    const state =
+        getOrCreateResourceState(resource);
+
+    state.isLimited = true;
+
+    if (
+        state.remaining === null ||
+        state.remaining > 0
+    ) {
+        state.remaining = 0;
+    }
+
+    const retryAfterRaw =
+        readHeader(headers, "retry-after");
+    const retryAfterSec =
+        retryAfterRaw !== null && retryAfterRaw !== ""
+            ? Number(retryAfterRaw)
+            : null;
+
+    if (
+        !state.resetAt ||
+        state.resetAt <= Date.now()
+    ) {
+        if (
+            Number.isFinite(retryAfterSec) &&
+            retryAfterSec > 0
+        ) {
+            state.resetAt =
+                Date.now() + retryAfterSec * 1000;
+        } else {
+            state.resetAt =
+                Date.now() + FALLBACK_RATE_LIMIT_COOLDOWN_MS;
+        }
+    }
+
+    state.updatedAt =
+        new Date().toISOString();
+
+    console.warn(
+        `⚠️ GitHub API rate limit exhausted for '${resource}'. Requests paused until ${new Date(state.resetAt).toISOString()}`
+    );
+
+    return state.resetAt;
+}
+
+
+function checkRateLimitBeforeRequest(
+    resource = "core"
+) {
+
+    const state =
+        getOrCreateResourceState(resource);
+
+    if (!state.isLimited) {
+        return;
+    }
+
+    const now = Date.now();
+
+    if (
+        state.resetAt &&
+        now >= state.resetAt
+    ) {
+        state.isLimited = false;
+
+        if (state.remaining === 0) {
+            state.remaining = null;
+        }
+
+        console.log(
+            `✅ GitHub API rate-limit reset time reached for '${state.resource}'. Resuming requests.`
+        );
+
+        return;
+    }
+
+    const resetIso = state.resetAt
+        ? new Date(state.resetAt).toISOString()
+        : "unknown";
+    const waitSec = state.resetAt
+        ? Math.max(1, Math.ceil((state.resetAt - now) / 1000))
+        : 60;
+
+    const error = new Error(
+        `GitHub API rate limit exhausted for '${state.resource}'. Resets at ${resetIso} (in ${waitSec}s)`
+    );
+
+    error.status = 429;
+    error.isRateLimit = true;
+    error.resetAt = state.resetAt;
+    error.resource = state.resource;
+
+    throw error;
+}
+
+
+function getRateLimitStatus(resource) {
+
+    if (resource) {
+        const state =
+            getOrCreateResourceState(resource);
+
+        return {
+            ...state,
+            resetAtIso: state.resetAt
+                ? new Date(state.resetAt).toISOString()
+                : null
+        };
+    }
+
+    const core =
+        getOrCreateResourceState("core");
+
+    const resources = {};
+
+    for (const [key, state] of rateLimitStates.entries()) {
+        resources[key] = {
+            ...state,
+            resetAtIso: state.resetAt
+                ? new Date(state.resetAt).toISOString()
+                : null
+        };
+    }
+
+    return {
+        ...core,
+        resetAtIso: core.resetAt
+            ? new Date(core.resetAt).toISOString()
+            : null,
+        resources
+    };
+}
+
+
+function resetRateLimitStatus(resource) {
+
+    if (resource) {
+        const key =
+            String(resource)
+                .trim()
+                .toLowerCase();
+        rateLimitStates.delete(key);
+        return;
+    }
+
+    rateLimitStates.clear();
+}
+
+
+// =========================================================
 // GITHUB REQUEST
 // =========================================================
 
 async function githubRequest(
-    url
+    url,
+    options = {}
 ) {
+
+    if (!options.skipCache) {
+        const cached =
+            getCachedResponse(url);
+
+        if (cached !== undefined) {
+            return cached;
+        }
+    }
+
+    const requestResource =
+        getRateLimitResourceFromUrl(url);
+
+    checkRateLimitBeforeRequest(
+        requestResource
+    );
 
     const response =
         await fetch(
@@ -155,6 +612,11 @@ async function githubRequest(
             }
         );
 
+    updateRateLimitFromHeaders(
+        response.headers,
+        requestResource
+    );
+
 
     /*
      * Successful response.
@@ -164,7 +626,18 @@ async function githubRequest(
         response.ok
     ) {
 
-        return response.json();
+        const data =
+            await response.json();
+
+        if (!options.skipCache) {
+            setCachedResponse(
+                url,
+                data,
+                options.ttlMs
+            );
+        }
+
+        return data;
 
     }
 
@@ -216,6 +689,21 @@ async function githubRequest(
     }
 
 
+    const rateLimited =
+        isRateLimitResponse(
+            response.status,
+            response.headers,
+            message
+        );
+
+    const limitedResetAt = rateLimited
+        ? markRateLimited(
+            response.headers,
+            requestResource
+        )
+        : null;
+
+
     const error =
         new Error(
             `GitHub API ${response.status}: ${message}`
@@ -231,6 +719,20 @@ async function githubRequest(
 
     error.url =
         url;
+
+    error.isRateLimit =
+        rateLimited;
+
+    error.resetAt =
+        limitedResetAt;
+
+    error.resource =
+        rateLimited
+            ? getResourceName(
+                response.headers,
+                requestResource
+            )
+            : null;
 
 
     throw error;
@@ -695,6 +1197,21 @@ async function getReadme(
         ) {
 
             return "";
+
+        }
+
+
+        /*
+         * Rate-limit errors must propagate
+         * instead of being silently swallowed.
+         */
+
+        if (
+            error.isRateLimit ||
+            error.status === 429
+        ) {
+
+            throw error;
 
         }
 
@@ -1526,6 +2043,10 @@ async function crawlGitHubGitProHubFiles() {
 // =========================================================
 
 module.exports = {
+    githubRequest,
+    getRateLimitStatus,
+    resetRateLimitStatus,
+    clearGitHubCache,
     getUser,
     getRepository,
     getUserRepositoriesPage,
