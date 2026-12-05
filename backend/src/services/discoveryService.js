@@ -1,5 +1,13 @@
-const fs = require("fs");
 const path = require("path");
+
+const {
+    ensureDirForFile,
+    readJsonArray,
+    writeJsonSafe,
+    enqueueJsonWrite
+} = require("./jsonFileStore");
+
+const logger = require("./logger");
 
 const {
     getUser,
@@ -31,11 +39,7 @@ const KNOWN_ACCOUNTS_FILE = path.join(
 const AUTO_REMOVE_ENABLED = true;
 
 function ensureDataDirectory() {
-    if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, {
-            recursive: true
-        });
-    }
+    ensureDirForFile(KNOWN_ACCOUNTS_FILE);
 }
 
 function createDiscoveryStats() {
@@ -84,39 +88,7 @@ function addError(stats, error) {
 }
 
 function readKnownAccounts() {
-    ensureDataDirectory();
-
-    if (!fs.existsSync(KNOWN_ACCOUNTS_FILE)) {
-        return [];
-    }
-
-    try {
-        const raw = fs.readFileSync(
-            KNOWN_ACCOUNTS_FILE,
-            "utf8"
-        );
-
-        if (!raw.trim()) {
-            return [];
-        }
-
-        const data = JSON.parse(raw);
-
-        if (!Array.isArray(data)) {
-            console.log(
-                "⚠️ knownAccounts.json is not an array."
-            );
-            return [];
-        }
-
-        return data;
-    } catch (error) {
-        console.error(
-            "❌ Could not read knownAccounts.json:",
-            error.message
-        );
-        return [];
-    }
+    return readJsonArray(KNOWN_ACCOUNTS_FILE);
 }
 
 function normalizeAccount(account) {
@@ -209,19 +181,20 @@ function deduplicateAccounts(accounts) {
 }
 
 function writeKnownAccounts(accounts) {
-    ensureDataDirectory();
-
     const cleanAccounts = deduplicateAccounts(
         Array.isArray(accounts) ? accounts : []
     );
 
-    fs.writeFileSync(
+    writeJsonSafe(
         KNOWN_ACCOUNTS_FILE,
-        JSON.stringify(cleanAccounts, null, 2),
-        "utf8"
+        cleanAccounts
     );
 
     return cleanAccounts;
+}
+
+function enqueueKnownAccountsWrite(taskFn) {
+    return enqueueJsonWrite(KNOWN_ACCOUNTS_FILE, taskFn);
 }
 
 function findAccountById(accounts, id) {
@@ -392,26 +365,27 @@ async function verifyGitHubAccount(username) {
 
 function saveVerifiedAccount(user) {
     if (!user || !user.id || !user.login) {
-        return {
+        return Promise.resolve({
             success: false,
             added: false,
             updated: false,
             newAccount: false
-        };
+        });
     }
 
     const githubId = user.id;
     const githubLogin = String(user.login).trim();
 
     if (!isValidUsername(githubLogin)) {
-        return {
+        return Promise.resolve({
             success: false,
             added: false,
             updated: false,
             newAccount: false
-        };
+        });
     }
 
+    return enqueueKnownAccountsWrite(() => {
     const accounts = getNormalizedKnownAccounts();
     const accountById = findAccountById(accounts, githubId);
 
@@ -490,6 +464,7 @@ function saveVerifiedAccount(user) {
         username: githubLogin,
         id: githubId
     };
+    });
 }
 
 async function getAccountRepositories(username, stats) {
@@ -671,7 +646,7 @@ async function registerKnownAccount(username, options = {}) {
         user = verification.user;
     }
 
-    const result = saveVerifiedAccount(user);
+    const result = await saveVerifiedAccount(user);
 
     return {
         success: result.success,
@@ -1185,9 +1160,10 @@ async function discoverNewGitProHubProjects(stats) {
     try {
         repositories = await crawlGitHubGitProHubFiles();
     } catch (error) {
-        console.log(
-            `❌ Global discovery failed: ${error.message}`
-        );
+        logger.error("discovery", "Global GitHub discovery failed", {
+            error: error.message,
+            status: error.status
+        });
 
         addError(stats, {
             message: error.message
@@ -1275,7 +1251,7 @@ async function discoverNewGitProHubProjects(stats) {
             continue;
         }
 
-        const accountResult = saveVerifiedAccount(verifiedUser);
+        const accountResult = await saveVerifiedAccount(verifiedUser);
 
         if (accountResult.newAccount) {
             const login = accountResult.username;
@@ -1382,7 +1358,7 @@ async function discoverKnownGitHubAccounts(stats) {
 
         const actualUsername = String(verifiedUser.login).trim();
 
-        saveVerifiedAccount(verifiedUser);
+        await saveVerifiedAccount(verifiedUser);
 
         const result = await scanGitHubAccount(actualUsername, stats);
 
@@ -1398,6 +1374,7 @@ async function discoverKnownGitHubAccounts(stats) {
 }
 
 async function migrateKnownAccounts(stats) {
+    return enqueueKnownAccountsWrite(() => {
     const oldAccounts = readKnownAccounts();
 
     if (!Array.isArray(oldAccounts)) {
@@ -1428,6 +1405,7 @@ async function migrateKnownAccounts(stats) {
         migrated: 0,
         updated: 0
     };
+    });
 }
 
 function uniqueProjects(projects) {
@@ -1518,7 +1496,7 @@ async function discoverFromLink(input) {
         };
     }
 
-    const accountResult = saveVerifiedAccount(verification.user);
+    const accountResult = await saveVerifiedAccount(verification.user);
     const actualUsername = String(verification.user.login).trim();
 
     // Specific repo
@@ -1784,6 +1762,7 @@ module.exports = {
     getKnownGitHubAccounts,
     readKnownAccounts,
     writeKnownAccounts,
+    enqueueKnownAccountsWrite,
     normalizeAccount,
     getNormalizedKnownAccounts,
     saveVerifiedAccount,

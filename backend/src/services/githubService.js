@@ -2,6 +2,8 @@
 // GitProHub - GitHub Service
 // =========================================================
 
+const logger = require("./logger");
+
 const GITHUB_API =
     "https://api.github.com";
 
@@ -369,8 +371,10 @@ function updateRateLimitFromHeaders(
             const resetIso = state.resetAt
                 ? new Date(state.resetAt).toISOString()
                 : "unknown";
-            console.warn(
-                `⚠️ GitHub API rate limit reached for '${resource}' (remaining: 0). Expected reset: ${resetIso}`
+            logger.warn(
+                "github",
+                "GitHub API rate limit reached",
+                { resource, remaining: 0, resetAt: resetIso }
             );
         }
     }
@@ -465,8 +469,10 @@ function markRateLimited(
     state.updatedAt =
         new Date().toISOString();
 
-    console.warn(
-        `⚠️ GitHub API rate limit exhausted for '${resource}'. Requests paused until ${new Date(state.resetAt).toISOString()}`
+    logger.warn(
+        "github",
+        "GitHub API rate limit exhausted; pausing requests",
+        { resource, resetAt: new Date(state.resetAt).toISOString() }
     );
 
     return state.resetAt;
@@ -496,8 +502,10 @@ function checkRateLimitBeforeRequest(
             state.remaining = null;
         }
 
-        console.log(
-            `✅ GitHub API rate-limit reset time reached for '${state.resource}'. Resuming requests.`
+        logger.info(
+            "github",
+            "GitHub API rate-limit reset time reached; resuming requests",
+            { resource: state.resource }
         );
 
         return;
@@ -734,6 +742,14 @@ async function githubRequest(
             )
             : null;
 
+
+    if (response.status !== 404 && !rateLimited) {
+        logger.error("github", "GitHub API request failed", {
+            status: response.status,
+            url,
+            message
+        });
+    }
 
     throw error;
 

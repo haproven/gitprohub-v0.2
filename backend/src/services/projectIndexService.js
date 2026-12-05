@@ -1,6 +1,15 @@
 const fs = require("fs");
 const path = require("path");
 
+const {
+    ensureDirForFile,
+    readJsonArray,
+    writeJsonSafe,
+    enqueueJsonWrite
+} = require("./jsonFileStore");
+
+const logger = require("./logger");
+
 const DATA_DIR =
     process.env.DATA_DIR ||
     path.resolve(__dirname, "../../data");
@@ -10,139 +19,40 @@ const INDEX_FILE = path.join(
     "projects.json"
 );
 
-const TEMP_FILE = `${INDEX_FILE}.tmp`;
-
 function ensureDataDirectory() {
 
-    if (!fs.existsSync(DATA_DIR)) {
-
-        fs.mkdirSync(
-            DATA_DIR,
-            {
-                recursive: true
-            }
-        );
-    }
+    ensureDirForFile(INDEX_FILE);
 }
 
 function readProjects() {
 
-    ensureDataDirectory();
-
-    if (!fs.existsSync(INDEX_FILE)) {
-        return [];
-    }
-
-    try {
-
-        const content =
-            fs.readFileSync(
-                INDEX_FILE,
-                "utf8"
-            );
-
-        if (!content.trim()) {
-            return [];
-        }
-
-        const data =
-            JSON.parse(content);
-
-        if (Array.isArray(data)) {
-            return data;
-        }
-
-        if (
-            data &&
-            Array.isArray(data.projects)
-        ) {
-            return data.projects;
-        }
-
-        return [];
-
-    } catch (error) {
-
-        console.error(
-            "❌ Project index read error:",
-            error.message
-        );
-
-        return [];
-    }
+    return readJsonArray(
+        INDEX_FILE,
+        { fallbackKey: "projects" }
+    );
 }
 
 function writeProjects(
     projects = []
 ) {
 
-    ensureDataDirectory();
-
     const safeProjects =
         Array.isArray(projects)
             ? projects
             : [];
 
-    const content =
-        JSON.stringify(
-            safeProjects,
-            null,
-            2
-        );
-
-    fs.writeFileSync(
-        TEMP_FILE,
-        content,
-        "utf8"
+    writeJsonSafe(
+        INDEX_FILE,
+        safeProjects
     );
+}
 
-    try {
+function enqueueProjectWrite(taskFn) {
 
-        fs.renameSync(
-            TEMP_FILE,
-            INDEX_FILE
-        );
-
-    } catch (error) {
-
-        try {
-
-            if (
-                fs.existsSync(
-                    INDEX_FILE
-                )
-            ) {
-
-                fs.unlinkSync(
-                    INDEX_FILE
-                );
-            }
-
-            fs.renameSync(
-                TEMP_FILE,
-                INDEX_FILE
-            );
-
-        } catch (renameError) {
-
-            if (
-                fs.existsSync(
-                    TEMP_FILE
-                )
-            ) {
-
-                try {
-
-                    fs.unlinkSync(
-                        TEMP_FILE
-                    );
-
-                } catch {}
-            }
-
-            throw renameError;
-        }
-    }
+    return enqueueJsonWrite(
+        INDEX_FILE,
+        taskFn
+    );
 }
 
 function getProjectKey(
@@ -274,11 +184,12 @@ function saveProject(
         !normalizedProject
     ) {
 
-        console.error(
-            "❌ Cannot save project: invalid project key"
+        logger.error(
+            "project-index",
+            "Cannot save project: invalid project key"
         );
 
-        return {
+        return Promise.resolve({
 
             added: false,
 
@@ -287,8 +198,10 @@ function saveProject(
             project: null,
 
             key: null
-        };
+        });
     }
+
+    return enqueueProjectWrite(() => {
 
     let projects =
         readProjects();
@@ -433,6 +346,7 @@ function saveProject(
 
         key
     };
+    });
 }
 
 function removeProject(
@@ -444,8 +358,10 @@ function removeProject(
         !username ||
         !repo
     ) {
-        return false;
+        return Promise.resolve(false);
     }
+
+    return enqueueProjectWrite(() => {
 
     const projects =
         readProjects();
@@ -478,11 +394,14 @@ function removeProject(
     );
 
     return true;
+    });
 }
 
 function removeMissingProjects(
     discoveredKeys = []
 ) {
+
+    return enqueueProjectWrite(() => {
 
     const projects =
         readProjects();
@@ -556,6 +475,7 @@ function removeMissingProjects(
     }
 
     return removed;
+    });
 }
 
 function getProjects() {
@@ -664,6 +584,8 @@ module.exports = {
     readProjects,
 
     writeProjects,
+
+    enqueueProjectWrite,
 
     getProjectKey
 };

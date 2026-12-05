@@ -1,6 +1,7 @@
 const {
     discoverAllGitProHubProjects
 } = require("./discoveryService");
+const logger = require("./logger");
 
 const DEFAULT_INTERVAL = 30 * 60 * 1000; // 30 minutes
 const MIN_INTERVAL = 1 * 60 * 1000;      // 1 minute
@@ -44,11 +45,7 @@ async function runAutoDiscovery() {
     const startedAt = new Date().toISOString();
     const startedTime = Date.now();
 
-    console.log("");
-    console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
-    console.log("🔄 GitProHub automatic discovery started");
-    console.log(`🕐 Started: ${startedAt}`);
-    console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+    logger.info("auto-discovery", "Automatic discovery started", { startedAt });
 
     try {
         const result = await discoverAllGitProHubProjects();
@@ -110,18 +107,15 @@ async function runAutoDiscovery() {
             durationMs
         };
 
-        console.log("");
-        console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
-        console.log("✅ Automatic discovery completed");
-        console.log(`📦 Total projects : ${lastResult.total}`);
-        console.log(`🆕 New projects   : ${lastResult.added}`);
-        console.log(`🔄 Updated        : ${lastResult.updated}`);
-        console.log(`🗑️  Removed        : ${lastResult.removed}`);
-        console.log(`👤 New accounts   : ${lastResult.newAccounts.length}`);
-        console.log(`⚠️  Errors         : ${lastResult.errors.length}`);
-        console.log(`⏱️  Duration       : ${formatDuration(durationMs)}`);
-        console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
-        console.log("");
+        logger.info("auto-discovery", "Automatic discovery completed", {
+            total: lastResult.total,
+            added: lastResult.added,
+            updated: lastResult.updated,
+            removed: lastResult.removed,
+            newAccounts: lastResult.newAccounts.length,
+            errors: lastResult.errors.length,
+            duration: formatDuration(durationMs)
+        });
 
         return {
             ...lastResult
@@ -132,9 +126,10 @@ async function runAutoDiscovery() {
         const durationMs = Date.now() - startedTime;
         const errorMessage = error?.message || "Unknown discovery error";
 
-        console.error("");
-        console.error("❌ Automatic discovery failed:");
-        console.error(errorMessage);
+        logger.error("auto-discovery", "Automatic discovery failed", {
+            error: errorMessage,
+            duration: formatDuration(durationMs)
+        });
 
         lastResult = {
             ...lastResult,

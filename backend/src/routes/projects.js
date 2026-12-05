@@ -16,6 +16,12 @@ const {
     runAutoDiscovery
 } = require("../services/autoDiscoveryService");
 
+const {
+    isValidRepositoryPath
+} = require("../services/githubService");
+
+const logger = require("../services/logger");
+
 
 const router = express.Router();
 
@@ -420,10 +426,55 @@ router.get("/", (req, res) => {
 // Remove Project
 // ==========================================
 
-router.delete("/", (req, res) => {
+function parseGitHubProjectUrl(rawUrl) {
+
+    try {
+        const parsed = new URL(rawUrl);
+
+        if (
+            parsed.protocol !== "http:" &&
+            parsed.protocol !== "https:"
+        ) {
+            return null;
+        }
+
+        const host = parsed.hostname.toLowerCase();
+
+        if (
+            host !== "github.com" &&
+            host !== "www.github.com"
+        ) {
+            return null;
+        }
+
+        const parts = parsed.pathname
+            .split("/")
+            .filter(Boolean);
+
+        if (parts.length !== 2) {
+            return null;
+        }
+
+        const username = parts[0].trim();
+        const repo = parts[1].trim().replace(/\.git$/i, "");
+
+        if (!isValidRepositoryPath(username, repo)) {
+            return null;
+        }
+
+        return { username, repo };
+    } catch {
+        return null;
+    }
+}
+
+
+router.delete("/", async (req, res) => {
 
     const url =
-        (req.query.url || "").trim();
+        typeof req.query.url === "string"
+            ? req.query.url.trim()
+            : "";
 
 
     if (!url) {
@@ -439,33 +490,74 @@ router.delete("/", (req, res) => {
 
     }
 
+    const parsedRepo =
+        parseGitHubProjectUrl(url);
 
-    const removed =
-        removeProject(url);
+    if (!parsedRepo) {
 
-
-    if (!removed) {
-
-        return res.status(404).json({
+        return res.status(400).json({
 
             success: false,
 
             message:
-                "Project not found"
+                "Valid GitHub project URL is required"
 
         });
 
     }
 
 
-    res.json({
+    try {
 
-        success: true,
+        const removed =
+            await removeProject(
+                parsedRepo.username,
+                parsedRepo.repo
+            );
 
-        message:
-            "Project removed successfully"
 
-    });
+        if (!removed) {
+
+            return res.status(404).json({
+
+                success: false,
+
+                message:
+                    "Project not found"
+
+            });
+
+        }
+
+
+        return res.json({
+
+            success: true,
+
+            message:
+                "Project removed successfully"
+
+        });
+
+    } catch (error) {
+
+        logger.error("api", "Remove project error", {
+            route: "DELETE /",
+            username: parsedRepo.username,
+            repo: parsedRepo.repo,
+            error: error.message
+        });
+
+        return res.status(500).json({
+
+            success: false,
+
+            error:
+                error.message
+
+        });
+
+    }
 
 });
 

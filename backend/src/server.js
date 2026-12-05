@@ -32,6 +32,8 @@ const {
     getAutoDiscoveryStatus
 } = require("./services/autoDiscoveryService");
 
+const logger = require("./services/logger");
+
 const app = express();
 
 const PORT =
@@ -148,10 +150,10 @@ app.get(
 
         } catch (error) {
 
-            console.error(
-                "❌ API status error:",
-                error.message
-            );
+            logger.error("api", "API status error", {
+                route: "GET /",
+                error: error.message
+            });
 
             res.status(500).json({
 
@@ -191,10 +193,10 @@ app.get(
 
         } catch (error) {
 
-            console.error(
-                "❌ Failed to load projects:",
-                error.message
-            );
+            logger.error("api", "Failed to load projects", {
+                route: "GET /api/projects",
+                error: error.message
+            });
 
             res.status(500).json({
 
@@ -229,10 +231,10 @@ app.get(
 
         } catch (error) {
 
-            console.error(
-                "❌ Failed to load project stats:",
-                error.message
-            );
+            logger.error("api", "Failed to load project stats", {
+                route: "GET /api/projects/stats",
+                error: error.message
+            });
 
             res.status(500).json({
 
@@ -309,7 +311,7 @@ app.get(
                 username
             );
 
-            saveProject(
+            await saveProject(
                 project
             );
 
@@ -322,10 +324,13 @@ app.get(
 
         } catch (error) {
 
-            console.error(
-                `❌ Failed to get project ${username}/${repo}:`,
-                error.message
-            );
+            logger.error("api", "Failed to get project", {
+                route: "GET /api/project/:username/:repo",
+                username,
+                repo,
+                status: error.status,
+                error: error.message
+            });
 
             const status = error.status === 404 ? 404 : 500;
 
@@ -439,7 +444,7 @@ app.get(
                         );
 
                         const result =
-                            saveProject(
+                            await saveProject(
                                 project
                             );
 
@@ -515,10 +520,12 @@ app.get(
 
         } catch (error) {
 
-            console.error(
-                `❌ GitHub account check failed: ${username}`,
-                error.message
-            );
+            logger.error("api", "GitHub account check failed", {
+                route: "GET /api/github/:username",
+                username,
+                status: error.status,
+                error: error.message
+            });
 
             const status = error.status === 404 ? 404 : 500;
 
@@ -555,10 +562,10 @@ app.post(
 
         } catch (error) {
 
-            console.error(
-                "❌ Manual discovery failed:",
-                error.message
-            );
+            logger.error("api", "Manual discovery failed", {
+                route: "POST /api/discovery/run",
+                error: error.message
+            });
 
             res.status(500).json({
 
@@ -589,10 +596,10 @@ app.get(
 
         } catch (error) {
 
-            console.error(
-                "❌ Failed to get discovery status:",
-                error.message
-            );
+            logger.error("api", "Failed to get discovery status", {
+                route: "GET /api/discovery/status",
+                error: error.message
+            });
 
             res.status(500).json({
 
@@ -730,18 +737,12 @@ const server =
 
 function shutdown(signal) {
 
-    console.log("");
-
-    console.log(
-        `🛑 ${signal} received. Shutting down GitProHub...`
-    );
+    logger.info("server", "Shutdown signal received", { signal });
 
     server.close(
         () => {
 
-            console.log(
-                "✅ GitProHub server stopped."
-            );
+            logger.info("server", "GitProHub server stopped");
 
             process.exit(0);
         }
