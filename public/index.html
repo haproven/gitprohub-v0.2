@@ -402,6 +402,49 @@
             color: white;
         }
 
+        .pagination-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 0 22px 22px;
+            flex-wrap: wrap;
+        }
+
+        .pagination-info {
+            font-size: 13px;
+            font-weight: 700;
+            color: #64748b;
+        }
+
+        .pagination-controls {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .pagination-btn {
+            border: 1px solid #e2e8f0;
+            background: #ffffff;
+            color: #172033;
+            padding: 8px 14px;
+            border-radius: 9px;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        .pagination-btn:hover:not(:disabled) {
+            background: #172033;
+            border-color: #172033;
+            color: #ffffff;
+        }
+
+        .pagination-btn:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+
         .dashboard-links {
             display: grid;
             grid-template-columns: repeat(4, 1fr);
@@ -911,6 +954,21 @@
 
             </div>
 
+            <div id="paginationBar" class="pagination-bar">
+                <span id="pageInfo" class="pagination-info">
+                    Page 1 of 1
+                </span>
+
+                <div class="pagination-controls">
+                    <button id="prevPageBtn" class="pagination-btn" type="button" disabled>
+                        Previous
+                    </button>
+                    <button id="nextPageBtn" class="pagination-btn" type="button" disabled>
+                        Next
+                    </button>
+                </div>
+            </div>
+
         </section>
 
         <footer>
@@ -935,6 +993,10 @@
         const API_ROOT =
             `${API_BASE}/`;
 
+        const PAGE_LIMIT = 6;
+
+        let currentPage = 1;
+        let totalPages = 1;
         let projectsLoaded = false;
         let apiRequestRunning = false;
         let projectRequestRunning = false;
@@ -1295,7 +1357,27 @@
             }
         }
 
-        async function loadProjects() {
+        function updatePaginationControls(pagination) {
+            const pageInfo = document.getElementById("pageInfo");
+            const prevBtn = document.getElementById("prevPageBtn");
+            const nextBtn = document.getElementById("nextPageBtn");
+
+            if (!pagination || pagination.totalPages === 0) {
+                totalPages = 0;
+                pageInfo.textContent = "Page 0 of 0";
+                prevBtn.disabled = true;
+                nextBtn.disabled = true;
+                return;
+            }
+
+            currentPage = pagination.page;
+            totalPages = pagination.totalPages;
+            pageInfo.textContent = `Page ${currentPage} of ${totalPages}`;
+            prevBtn.disabled = !pagination.hasPrevPage;
+            nextBtn.disabled = !pagination.hasNextPage;
+        }
+
+        async function loadProjects(page = currentPage) {
             if (projectRequestRunning) {
                 return;
             }
@@ -1306,11 +1388,33 @@
                 document.getElementById(
                     "projects"
                 );
+            const prevBtn =
+                document.getElementById(
+                    "prevPageBtn"
+                );
+            const nextBtn =
+                document.getElementById(
+                    "nextPageBtn"
+                );
+
+            prevBtn.disabled = true;
+            nextBtn.disabled = true;
+
+            if (projectsLoaded) {
+                container.innerHTML = `
+                    <div class="loading">
+                        Loading projects...
+                    </div>
+                `;
+            }
+
+            const requestUrl =
+                `${API_URL}?page=${page}&limit=${PAGE_LIMIT}`;
 
             try {
                 const response =
                     await fetch(
-                        API_URL,
+                        requestUrl,
                         {
                             method: "GET",
                             headers: {
@@ -1333,40 +1437,45 @@
                 const projects =
                     getProjects(result);
 
+                const totalCount =
+                    typeof result.total === "number"
+                        ? result.total
+                        : projects.length;
+
                 document.getElementById(
                     "projectCount"
                 ).textContent =
-                    `${projects.length} ${projects.length === 1
+                    `${totalCount} ${totalCount === 1
                         ? "Project"
                         : "Projects"
                     }`;
 
+                updatePaginationControls(
+                    result.pagination || {
+                        page: 1,
+                        totalPages: projects.length ? 1 : 0,
+                        hasPrevPage: false,
+                        hasNextPage: false
+                    }
+                );
+
                 if (!projects.length) {
-                    if (!projectsLoaded) {
-                        container.innerHTML = `
+                    container.innerHTML = `
                         <div class="empty">
-                            No GitProHub projects found.
+                            ${totalCount > 0
+                                ? "No projects found on this page."
+                                : "No GitProHub projects found."}
                         </div>
                     `;
-                    }
 
                     projectsLoaded = true;
                     return;
                 }
 
-                const newHtml =
+                container.innerHTML =
                     projects
-                        .slice(0, 6)
                         .map(createProjectCard)
                         .join("");
-
-                if (
-                    container.innerHTML !==
-                    newHtml
-                ) {
-                    container.innerHTML =
-                        newHtml;
-                }
 
                 projectsLoaded = true;
 
@@ -1376,22 +1485,22 @@
                     error
                 );
 
-                if (!projectsLoaded) {
-                    document.getElementById(
-                        "projectCount"
-                    ).textContent =
-                        "0 Projects";
+                document.getElementById(
+                    "projectCount"
+                ).textContent =
+                    "0 Projects";
 
-                    container.innerHTML = `
+                updatePaginationControls(null);
+
+                container.innerHTML = `
                     <div class="error">
                         Unable to load projects.
                         <br><br>
                         <small>
-                            API: ${escapeHtml(API_URL)}
+                            API: ${escapeHtml(requestUrl)}
                         </small>
                     </div>
                 `;
-                }
             } finally {
                 projectRequestRunning = false;
             }
@@ -1400,8 +1509,20 @@
         document.addEventListener(
             "DOMContentLoaded",
             () => {
+                document.getElementById("prevPageBtn").addEventListener("click", () => {
+                    if (currentPage > 1) {
+                        loadProjects(currentPage - 1);
+                    }
+                });
+
+                document.getElementById("nextPageBtn").addEventListener("click", () => {
+                    if (currentPage < totalPages) {
+                        loadProjects(currentPage + 1);
+                    }
+                });
+
                 loadApiStatus();
-                loadProjects();
+                loadProjects(1);
             }
         );
     </script>

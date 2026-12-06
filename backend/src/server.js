@@ -7,6 +7,7 @@ const fs = require("fs");
 
 const {
     getProjects,
+    getPaginatedProjects,
     getProjectFromIndex,
     getIndexStats,
     saveProject
@@ -172,23 +173,94 @@ app.get(
     }
 );
 
+function parsePositiveIntegerParam(value) {
+
+    if (typeof value !== "string") {
+        return null;
+    }
+
+    const trimmed = value.trim();
+
+    if (!/^[1-9]\d*$/.test(trimmed)) {
+        return null;
+    }
+
+    const parsed = Number(trimmed);
+
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+        return null;
+    }
+
+    return parsed;
+}
+
 app.get(
     "/api/projects",
     (req, res) => {
 
         try {
 
-            const projects =
-                getProjects();
+            const hasPage =
+                req.query.page !== undefined;
 
-            res.json({
+            const hasLimit =
+                req.query.limit !== undefined;
+
+            if (!hasPage && !hasLimit) {
+
+                const projects =
+                    getProjects();
+
+                return res.json({
+
+                    success: true,
+
+                    total:
+                        projects.length,
+
+                    projects
+                });
+            }
+
+            const page =
+                hasPage
+                    ? parsePositiveIntegerParam(req.query.page)
+                    : 1;
+
+            const limit =
+                hasLimit
+                    ? parsePositiveIntegerParam(req.query.limit)
+                    : 20;
+
+            if (page === null || limit === null) {
+
+                return res.status(400).json({
+
+                    success: false,
+
+                    message:
+                        "Query parameters 'page' and 'limit' must be positive integers"
+                });
+            }
+
+            const result =
+                getPaginatedProjects({
+                    page,
+                    limit
+                });
+
+            return res.json({
 
                 success: true,
 
                 total:
-                    projects.length,
+                    result.total,
 
-                projects
+                projects:
+                    result.projects,
+
+                pagination:
+                    result.pagination
             });
 
         } catch (error) {

@@ -485,6 +485,51 @@ function getProjects() {
     );
 }
 
+function getPaginatedProjects({
+    page = 1,
+    limit = 20
+} = {}) {
+
+    const allProjects =
+        getProjects();
+
+    const total =
+        allProjects.length;
+
+    const safeLimit =
+        Math.min(Math.max(1, limit), 100);
+
+    const safePage =
+        Math.max(1, page);
+
+    const totalPages =
+        total === 0
+            ? 0
+            : Math.ceil(total / safeLimit);
+
+    const startIndex =
+        (safePage - 1) * safeLimit;
+
+    const projects =
+        allProjects.slice(
+            startIndex,
+            startIndex + safeLimit
+        );
+
+    return {
+        total,
+        projects,
+        pagination: {
+            page: safePage,
+            limit: safeLimit,
+            total,
+            totalPages,
+            hasNextPage: safePage < totalPages,
+            hasPrevPage: safePage > 1 && safePage <= totalPages
+        }
+    };
+}
+
 function getProjectFromIndex(
     username,
     repo
@@ -574,6 +619,8 @@ module.exports = {
     removeMissingProjects,
 
     getProjects,
+
+    getPaginatedProjects,
 
     getProjectCount,
 

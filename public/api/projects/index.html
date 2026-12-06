@@ -312,6 +312,53 @@
             font-size: 13px;
         }
 
+        .pagination-bar {
+            margin-top: 20px;
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 14px;
+            padding: 14px 18px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        .pagination-info {
+            font-size: 13px;
+            font-weight: 700;
+            color: #475569;
+        }
+
+        .pagination-controls {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .pagination-btn {
+            border: 1px solid #e2e8f0;
+            background: #ffffff;
+            color: #111827;
+            padding: 8px 14px;
+            border-radius: 10px;
+            font-size: 13px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        .pagination-btn:hover:not(:disabled) {
+            background: #0f172a;
+            border-color: #0f172a;
+            color: #ffffff;
+        }
+
+        .pagination-btn:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+
         @media (max-width: 800px) {
             .container {
                 padding: 20px 14px;
@@ -427,6 +474,37 @@
 
     </section>
 
+    <div
+        id="paginationBar"
+        class="pagination-bar"
+    >
+        <span
+            id="pageInfo"
+            class="pagination-info"
+        >
+            Page 1 of 1
+        </span>
+
+        <div class="pagination-controls">
+            <button
+                id="prevPageBtn"
+                class="pagination-btn"
+                type="button"
+                disabled
+            >
+                Previous
+            </button>
+            <button
+                id="nextPageBtn"
+                class="pagination-btn"
+                type="button"
+                disabled
+            >
+                Next
+            </button>
+        </div>
+    </div>
+
     <footer>
         GitProHub · Powered by Haproven
     </footer>
@@ -434,8 +512,23 @@
 </div>
 
 <script>
+    const API_BASE =
+        window.location.protocol === "file:" ||
+        window.location.port === "5500" ||
+        window.location.port === "5501" ||
+        window.location.port === "8080" ||
+        window.location.port === "3001"
+            ? "http://localhost:3000"
+            : "";
+
     const API_URL =
-        "http://localhost:3000/api/projects";
+        `${API_BASE}/api/projects`;
+
+    const PAGE_LIMIT = 12;
+
+    let currentPage = 1;
+    let totalPages = 1;
+    let isLoadingProjects = false;
 
     const projectsContainer =
         document.getElementById("projects");
@@ -451,6 +544,15 @@
 
     const refreshButton =
         document.getElementById("refreshButton");
+
+    const pageInfo =
+        document.getElementById("pageInfo");
+
+    const prevPageBtn =
+        document.getElementById("prevPageBtn");
+
+    const nextPageBtn =
+        document.getElementById("nextPageBtn");
 
 
     function escapeHtml(value) {
@@ -496,8 +598,15 @@
                 value !== null &&
                 value !== ""
             ) {
-
-                return value;
+                if (typeof value === "string") {
+                    return value;
+                }
+                if (
+                    typeof value === "number" ||
+                    typeof value === "boolean"
+                ) {
+                    return String(value);
+                }
             }
         }
 
@@ -640,12 +749,14 @@
             getValue(
                 project,
                 [
-                    "github",
+                    "github.url",
+                    "github.html_url",
                     "githubUrl",
                     "repository.html_url",
                     "repoUrl",
                     "repositoryUrl",
-                    "github_url"
+                    "github_url",
+                    "github"
                 ],
                 ""
             );
@@ -801,10 +912,35 @@
     }
 
 
-    async function loadProjects() {
+    function updatePaginationControls(pagination) {
 
-        refreshButton.disabled =
-            true;
+        if (!pagination || pagination.totalPages === 0) {
+            totalPages = 0;
+            pageInfo.textContent = "Page 0 of 0";
+            prevPageBtn.disabled = true;
+            nextPageBtn.disabled = true;
+            return;
+        }
+
+        currentPage = pagination.page;
+        totalPages = pagination.totalPages;
+        pageInfo.textContent =
+            `Page ${currentPage} of ${totalPages}`;
+        prevPageBtn.disabled = !pagination.hasPrevPage;
+        nextPageBtn.disabled = !pagination.hasNextPage;
+    }
+
+
+    async function loadProjects(page = currentPage) {
+
+        if (isLoadingProjects) {
+            return;
+        }
+
+        isLoadingProjects = true;
+        refreshButton.disabled = true;
+        prevPageBtn.disabled = true;
+        nextPageBtn.disabled = true;
 
         projectsContainer.innerHTML = `
             <div class="loading">
@@ -817,11 +953,14 @@
             "Connecting to API..."
         );
 
+        const requestUrl =
+            `${API_URL}?page=${page}&limit=${PAGE_LIMIT}`;
+
         try {
 
             const response =
                 await fetch(
-                    API_URL,
+                    requestUrl,
                     {
                         method: "GET",
 
@@ -848,23 +987,39 @@
             const projects =
                 getProjects(data);
 
+            const totalCount =
+                typeof data.total === "number"
+                    ? data.total
+                    : projects.length;
+
             projectCount.textContent =
-                `${projects.length} ${
-                    projects.length === 1
+                `${totalCount} ${
+                    totalCount === 1
                         ? "Project"
                         : "Projects"
                 }`;
 
+            updatePaginationControls(
+                data.pagination || {
+                    page: 1,
+                    totalPages: projects.length ? 1 : 0,
+                    hasPrevPage: false,
+                    hasNextPage: false
+                }
+            );
+
             setApiStatus(
                 true,
-                `API connected · ${projects.length} projects loaded`
+                `API connected · ${totalCount} projects total`
             );
 
             if (!projects.length) {
 
                 projectsContainer.innerHTML = `
                     <div class="empty">
-                        No GitProHub projects found.
+                        ${totalCount > 0
+                            ? "No projects found on this page."
+                            : "No GitProHub projects found."}
                     </div>
                 `;
 
@@ -886,6 +1041,8 @@
             projectCount.textContent =
                 "0 Projects";
 
+            updatePaginationControls(null);
+
             setApiStatus(
                 false,
                 "API connection failed"
@@ -903,19 +1060,37 @@
 
         } finally {
 
-            refreshButton.disabled =
-                false;
+            isLoadingProjects = false;
+            refreshButton.disabled = false;
         }
     }
 
 
     refreshButton.addEventListener(
         "click",
-        loadProjects
+        () => loadProjects(currentPage)
+    );
+
+    prevPageBtn.addEventListener(
+        "click",
+        () => {
+            if (currentPage > 1) {
+                loadProjects(currentPage - 1);
+            }
+        }
+    );
+
+    nextPageBtn.addEventListener(
+        "click",
+        () => {
+            if (currentPage < totalPages) {
+                loadProjects(currentPage + 1);
+            }
+        }
     );
 
 
-    loadProjects();
+    loadProjects(1);
 </script>
 
 </body>
